@@ -25,6 +25,11 @@ export const metadata: Metadata = {
   authors: [{ name: 'Garic Edume', url: 'https://nudesign.agency' }],
   creator: 'Garic Edume',
   publisher: 'NU-DESIGN Agency',
+  verification: {
+    other: {
+      'p:domain_verify': '8887ab1afa43f804d06070271f86dffb',
+    },
+  },
   alternates: {
     canonical: 'https://nudesign.agency',
   },
