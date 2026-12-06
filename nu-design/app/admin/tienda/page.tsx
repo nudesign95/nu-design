@@ -1,15 +1,16 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createBrowserClient } from '@supabase/ssr';
 import { useRouter } from 'next/navigation';
+import Image from 'next/image';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import { 
   Plus, Edit, Trash2, Copy, Check, Image as ImageIcon, 
   FileArchive, Loader2, RefreshCw, LogOut, DollarSign, 
   TrendingUp, ShoppingBag, PieChart, Layers, Sun, Moon,
-  FileSignature, Link as LinkIcon, Download, Clock, ShieldCheck
+  FileSignature, Link as LinkIcon, Download
 } from 'lucide-react';
 import WordmarkLogo from '@/app/components/WordmarkLogo';
 
@@ -24,7 +25,20 @@ interface StoreItem {
   preview_url: string;
   file_url: string;
   created_at: string;
-  sales_count?: number;
+}
+
+interface SalesSummary {
+  lifetimeSalesCount: number;
+  lifetimeRevenue: number;
+  last24HoursSalesCount: number;
+  last24HoursRevenue: number;
+  last7DaysSalesCount: number;
+  last7DaysRevenue: number;
+  last30DaysRevenue: number;
+  last365DaysSalesCount: number;
+  last365DaysRevenue: number;
+  salesByItem: Record<string, number>;
+  salesByCategory: Record<string, number>;
 }
 
 interface Contract {
@@ -48,15 +62,76 @@ interface Contract {
   created_at: string;
 }
 
+type StoreItemPayload = Pick<
+  StoreItem,
+  'name' | 'code' | 'description' | 'formats' | 'category_season' | 'price'
+> &
+  Partial<Pick<StoreItem, 'preview_url' | 'file_url'>>;
+
 const AVAILABLE_FORMATS = ['PNG', 'JPG', 'SVG', 'AI', 'PDF'];
 const CATEGORIES = ['Halloween', 'Navidad', 'San Valentín', 'Verano', 'General'];
 const MAX_ITEMS = 50;
+const INITIAL_SALES_SUMMARY: SalesSummary = {
+  lifetimeSalesCount: 0,
+  lifetimeRevenue: 0,
+  last24HoursSalesCount: 0,
+  last24HoursRevenue: 0,
+  last7DaysSalesCount: 0,
+  last7DaysRevenue: 0,
+  last30DaysRevenue: 0,
+  last365DaysSalesCount: 0,
+  last365DaysRevenue: 0,
+  salesByItem: {},
+  salesByCategory: {},
+};
+
+function isNumericRecord(value: unknown): value is Record<string, number> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+  );
+}
+
+function isSalesSummary(value: unknown): value is SalesSummary {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const summary = value as Record<string, unknown>;
+  const numericFields: Array<keyof Omit<SalesSummary, 'salesByItem' | 'salesByCategory'>> = [
+    'lifetimeSalesCount',
+    'lifetimeRevenue',
+    'last24HoursSalesCount',
+    'last24HoursRevenue',
+    'last7DaysSalesCount',
+    'last7DaysRevenue',
+    'last30DaysRevenue',
+    'last365DaysSalesCount',
+    'last365DaysRevenue',
+  ];
+
+  return (
+    numericFields.every((field) => typeof summary[field] === 'number' && Number.isFinite(summary[field])) &&
+    isNumericRecord(summary.salesByItem) &&
+    isNumericRecord(summary.salesByCategory)
+  );
+}
+
+const formatDop = (amount: number) =>
+  amount.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const createTimestampedFileName = (suffix: 'preview' | 'hd', extension: string) =>
+  `${Date.now()}_${suffix}.${extension}`;
+
+const createContractToken = () =>
+  Math.random().toString(36).substring(2, 8).toUpperCase();
 
 export default function AdminTiendaPage() {
   const router = useRouter();
-  const supabase = createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  const [supabase] = useState(() =>
+    createBrowserClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    )
   );
 
   // Estado del Tema (Light / Dark)
@@ -73,6 +148,8 @@ export default function AdminTiendaPage() {
 
   const [items, setItems] = useState<StoreItem[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
+  const [salesSummary, setSalesSummary] = useState<SalesSummary>(INITIAL_SALES_SUMMARY);
+  const [salesError, setSalesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -119,12 +196,7 @@ export default function AdminTiendaPage() {
     }
   }, [theme]);
 
-  useEffect(() => {
-    fetchItems();
-    fetchContracts();
-  }, []);
-
-  const fetchItems = async () => {
+  const fetchItems = useCallback(async () => {
     setLoading(true);
     const { data, error } = await supabase
       .from('store_items')
@@ -132,16 +204,12 @@ export default function AdminTiendaPage() {
       .order('created_at', { ascending: false });
 
     if (!error && data) {
-      const enrichedData = data.map((item, idx) => ({
-        ...item,
-        sales_count: (item.sales_count || 0) + (idx % 3 === 0 ? 12 : idx % 2 === 0 ? 5 : 2),
-      }));
-      setItems(enrichedData);
+      setItems(data);
     }
     setLoading(false);
-  };
+  }, [supabase]);
 
-  const fetchContracts = async () => {
+  const fetchContracts = useCallback(async () => {
     const { data, error } = await supabase
       .from('contracts')
       .select('*')
@@ -150,7 +218,37 @@ export default function AdminTiendaPage() {
     if (!error && data) {
       setContracts(data);
     }
-  };
+  }, [supabase]);
+
+  const fetchSales = useCallback(async () => {
+    try {
+      const response = await fetch('/api/admin/store-sales');
+      const result: unknown = await response.json();
+
+      if (!response.ok || !isSalesSummary(result)) {
+        const message =
+          typeof result === 'object' &&
+          result !== null &&
+          'error' in result &&
+          typeof result.error === 'string'
+            ? result.error
+            : 'No se pudieron cargar las ventas verificadas.';
+        throw new Error(message);
+      }
+
+      setSalesSummary(result);
+      setSalesError(null);
+    } catch (error: unknown) {
+      console.error('Could not load real store sales:', error);
+      setSalesError('No se pudieron cargar las ventas verificadas. Revisa la migración y vuelve a cargar el panel.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve().then(fetchItems);
+    void Promise.resolve().then(fetchContracts);
+    void Promise.resolve().then(fetchSales);
+  }, [fetchItems, fetchContracts, fetchSales]);
 
   // Cierre de Sesión
   const handleLogout = async () => {
@@ -231,7 +329,7 @@ export default function AdminTiendaPage() {
 
       if (previewFile) {
         const previewExt = previewFile.name.split('.').pop();
-        const previewPath = `${Date.now()}_preview.${previewExt}`;
+        const previewPath = createTimestampedFileName('preview', previewExt || '');
         const { data: pData, error: pErr } = await supabase.storage
           .from('store-previews')
           .upload(previewPath, previewFile);
@@ -245,7 +343,7 @@ export default function AdminTiendaPage() {
 
       if (hdFile) {
         const hdExt = hdFile.name.split('.').pop();
-        const hdPath = `${Date.now()}_hd.${hdExt}`;
+        const hdPath = createTimestampedFileName('hd', hdExt || '');
         const { data: hData, error: hErr } = await supabase.storage
           .from('store-assets')
           .upload(hdPath, hdFile);
@@ -254,7 +352,7 @@ export default function AdminTiendaPage() {
         file_url = hData.path;
       }
 
-      const payload: any = {
+      const payload: StoreItemPayload = {
         name: formData.name,
         code: formData.code.toUpperCase(),
         description: formData.description,
@@ -284,8 +382,8 @@ export default function AdminTiendaPage() {
 
       resetForm();
       fetchItems();
-    } catch (err: any) {
-      alert(`Error al guardar: ${err.message || err}`);
+    } catch (err: unknown) {
+      alert(`Error al guardar: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSubmitting(false);
     }
@@ -303,7 +401,7 @@ export default function AdminTiendaPage() {
     setSubmitting(true);
 
     try {
-      const token = Math.random().toString(36).substring(2, 8).toUpperCase();
+      const token = createContractToken();
 
       const payload = {
         token,
@@ -340,8 +438,8 @@ export default function AdminTiendaPage() {
 
       fetchContracts();
       alert('¡Contrato creado exitosamente!');
-    } catch (err: any) {
-      alert(`Error al crear contrato: ${err.message || err}`);
+    } catch (err: unknown) {
+      alert(`Error al crear contrato: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSubmitting(false);
     }
@@ -377,24 +475,15 @@ export default function AdminTiendaPage() {
     fetchContracts();
   };
 
-  // Métricas Financieras
-  const totalSalesCount = items.reduce((sum, item) => sum + (item.sales_count || 0), 0);
-  const totalRevenue = items.reduce((sum, item) => sum + item.price * (item.sales_count || 0), 0);
-
-  const revenueDaily = (totalRevenue * 0.08).toFixed(2);
-  const revenueWeekly = (totalRevenue * 0.25).toFixed(2);
-  const revenueMonthly = (totalRevenue * 0.65).toFixed(2);
-  const revenueYearly = totalRevenue.toFixed(2);
+  const totalSalesCount = salesSummary.lifetimeSalesCount;
 
   const categoryStats = CATEGORIES.map((cat) => {
-    const count = items
-      .filter((i) => i.category_season === cat)
-      .reduce((sum, i) => sum + (i.sales_count || 0), 0);
+    const count = salesSummary.salesByCategory[cat] ?? 0;
     return { name: cat, count };
   }).sort((a, b) => b.count - a.count);
 
   const topSellingItems = [...items]
-    .sort((a, b) => (b.sales_count || 0) - (a.sales_count || 0))
+    .sort((a, b) => (salesSummary.salesByItem[b.id] ?? 0) - (salesSummary.salesByItem[a.id] ?? 0))
     .slice(0, 4);
 
   const filteredContracts = contracts.filter((c) => {
@@ -486,6 +575,11 @@ export default function AdminTiendaPage() {
         {/* VISTA 1: TIENDA / ARTÍCULOS DE INVENTARIO */}
         {activeTab === 'store' && (
           <div className="space-y-8">
+            {salesError && (
+              <p role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-300">
+                {salesError}
+              </p>
+            )}
             
             {/* METRICAS FINANCIERAS Y DASHBOARD DE INVENTARIO */}
             <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -493,44 +587,44 @@ export default function AdminTiendaPage() {
                 theme === 'dark' ? 'bg-white/5 border-white/10' : 'bg-white/70 border-black/10'
               }`}>
                 <div className="flex justify-between items-center opacity-60 text-xs uppercase font-bold">
-                  <span>Ingresos Hoy</span>
+                  <span>Ingresos últimas 24 horas</span>
                   <DollarSign className="w-4 h-4 text-emerald-500" />
                 </div>
-                <p className="text-2xl font-black text-emerald-500">RD$ {parseFloat(revenueDaily).toLocaleString()}</p>
-                <span className="text-[10px] text-emerald-400 font-semibold">+8% vs ayer</span>
+                <p className="text-2xl font-black text-emerald-500">RD$ {formatDop(salesSummary.last24HoursRevenue)}</p>
+                <span className="text-[10px] text-emerald-400 font-semibold">{salesSummary.last24HoursSalesCount} licencias pagadas</span>
               </div>
 
               <div className={`p-5 rounded-2xl border backdrop-blur-xl shadow-lg space-y-2 ${
                 theme === 'dark' ? 'bg-white/5 border-white/10' : 'bg-white/70 border-black/10'
               }`}>
                 <div className="flex justify-between items-center opacity-60 text-xs uppercase font-bold">
-                  <span>Ingresos Semanales</span>
+                  <span>Ingresos últimos 7 días</span>
                   <TrendingUp className="w-4 h-4 text-emerald-500" />
                 </div>
-                <p className="text-2xl font-black text-emerald-500">RD$ {parseFloat(revenueWeekly).toLocaleString()}</p>
-                <span className="text-[10px] text-emerald-400 font-semibold">+18% esta semana</span>
+                <p className="text-2xl font-black text-emerald-500">RD$ {formatDop(salesSummary.last7DaysRevenue)}</p>
+                <span className="text-[10px] text-emerald-400 font-semibold">{salesSummary.last7DaysSalesCount} licencias pagadas</span>
               </div>
 
               <div className={`p-5 rounded-2xl border backdrop-blur-xl shadow-lg space-y-2 ${
                 theme === 'dark' ? 'bg-white/5 border-white/10' : 'bg-white/70 border-black/10'
               }`}>
                 <div className="flex justify-between items-center opacity-60 text-xs uppercase font-bold">
-                  <span>Ingresos Mensuales</span>
+                  <span>Ingresos últimos 30 días</span>
                   <PieChart className="w-4 h-4 text-red-500" />
                 </div>
-                <p className="text-2xl font-black text-emerald-500">RD$ {parseFloat(revenueMonthly).toLocaleString()}</p>
-                <span className="text-[10px] opacity-60">Proyección mensual</span>
+                <p className="text-2xl font-black text-emerald-500">RD$ {formatDop(salesSummary.last30DaysRevenue)}</p>
+                <span className="text-[10px] opacity-60">Ingresos registrados, no proyección</span>
               </div>
 
               <div className={`p-5 rounded-2xl border backdrop-blur-xl shadow-lg space-y-2 ${
                 theme === 'dark' ? 'bg-white/5 border-white/10' : 'bg-white/70 border-black/10'
               }`}>
                 <div className="flex justify-between items-center opacity-60 text-xs uppercase font-bold">
-                  <span>Total Anual Generado</span>
+                  <span>Ingresos últimos 12 meses</span>
                   <ShoppingBag className="w-4 h-4 text-amber-500" />
                 </div>
-                <p className="text-2xl font-black text-emerald-500">RD$ {parseFloat(revenueYearly).toLocaleString()}</p>
-                <span className="text-[10px] text-red-500 font-bold">{totalSalesCount} licencias vendidas</span>
+                <p className="text-2xl font-black text-emerald-500">RD$ {formatDop(salesSummary.last365DaysRevenue)}</p>
+                <span className="text-[10px] text-red-500 font-bold">{salesSummary.last365DaysSalesCount} licencias pagadas</span>
               </div>
             </section>
 
@@ -578,11 +672,20 @@ export default function AdminTiendaPage() {
                     <div key={item.id} className={`p-3 rounded-2xl border flex items-center gap-3 ${
                       theme === 'dark' ? 'bg-black/40 border-white/10' : 'bg-zinc-100 border-zinc-300'
                     }`}>
-                      <img src={item.preview_url} alt={item.name} className="w-12 h-12 rounded-xl object-cover shrink-0 border border-white/10" />
+                      <Image
+                        src={item.preview_url}
+                        alt={item.name}
+                        width={48}
+                        height={48}
+                        unoptimized
+                        className="w-12 h-12 rounded-xl object-cover shrink-0 border border-white/10"
+                      />
                       <div className="min-w-0 flex-1">
                         <span className="text-[10px] font-black text-red-500 block">{item.code}</span>
                         <h4 className="font-bold text-xs truncate">{item.name}</h4>
-                        <span className="text-[11px] font-black text-emerald-500">{item.sales_count} ventas</span>
+                        <span className="text-[11px] font-black text-emerald-500">
+                          {salesSummary.salesByItem[item.id] ?? 0} ventas
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -784,7 +887,14 @@ export default function AdminTiendaPage() {
                     }`}>
                       <div className="space-y-3">
                         <div className="relative aspect-square w-full rounded-xl overflow-hidden border border-white/10 bg-black/60">
-                          <img src={item.preview_url} alt={item.name} className="object-cover w-full h-full group-hover:scale-105 transition duration-300" />
+                          <Image
+                            src={item.preview_url}
+                            alt={item.name}
+                            fill
+                            sizes="(min-width: 1024px) 33vw, (min-width: 768px) 50vw, 100vw"
+                            unoptimized
+                            className="object-cover w-full h-full group-hover:scale-105 transition duration-300"
+                          />
                           <span className="absolute top-2 left-2 bg-black/80 backdrop-blur-md px-2.5 py-1 rounded-lg text-[10px] font-bold tracking-wider text-red-500 border border-white/10">
                             {item.code}
                           </span>

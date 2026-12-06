@@ -1,32 +1,51 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createBrowserClient } from '@supabase/ssr';
 import { useParams } from 'next/navigation';
 import SignatureCanvas from 'react-signature-canvas';
-import { ShieldCheck, CheckCircle2, AlertTriangle, Loader2, Printer } from 'lucide-react';
+import Image from 'next/image';
+import { CheckCircle2, AlertTriangle, Loader2, Printer } from 'lucide-react';
 import WordmarkLogo from '@/app/components/WordmarkLogo';
+
+interface Contract {
+  id: string;
+  token: string;
+  client_name: string;
+  client_phone: string | null;
+  client_email: string | null;
+  client_address: string | null;
+  project_type: string;
+  delivery_time: string;
+  total_amount: number | string;
+  advance_percent: number;
+  advance_amount: number | string;
+  remaining_amount: number | string;
+  resource_limit_days: number;
+  status: string;
+  signature_url: string | null;
+  signed_at: string | null;
+  created_at: string;
+}
 
 export default function PublicContractPage() {
   const params = useParams();
   const token = params.token as string;
 
-  const supabase = createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  const [supabase] = useState(() =>
+    createBrowserClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    )
   );
 
   const sigCanvas = useRef<SignatureCanvas | null>(null);
-  const [contract, setContract] = useState<any>(null);
+  const [contract, setContract] = useState<Contract | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [signedSuccess, setSignedSuccess] = useState(false);
 
-  useEffect(() => {
-    if (token) fetchContract();
-  }, [token]);
-
-  const fetchContract = async () => {
+  const fetchContract = useCallback(async () => {
     setLoading(true);
     const { data, error } = await supabase
       .from('contracts')
@@ -41,23 +60,33 @@ export default function PublicContractPage() {
       }
     }
     setLoading(false);
-  };
+  }, [supabase, token]);
+
+  useEffect(() => {
+    void Promise.resolve().then(fetchContract);
+  }, [fetchContract]);
 
   const clearSignature = () => {
     sigCanvas.current?.clear();
   };
 
   const handleSign = async () => {
-    if (sigCanvas.current?.isEmpty()) {
+    const signatureCanvas = sigCanvas.current;
+    if (!signatureCanvas || signatureCanvas.isEmpty()) {
       alert('Por favor, plasma tu firma en el recuadro antes de continuar.');
+      return;
+    }
+
+    if (!contract) {
+      alert('No se pudo encontrar el contrato.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const signatureDataUrl = sigCanvas.current?.getTrimmedCanvas().toDataURL('image/png');
+      const signatureDataUrl = signatureCanvas.getTrimmedCanvas().toDataURL('image/png');
 
-      const res = await fetch(signatureDataUrl!);
+      const res = await fetch(signatureDataUrl);
       const blob = await res.blob();
       const fileName = `signatures/${contract.id}_${Date.now()}.png`;
 
@@ -82,16 +111,16 @@ export default function PublicContractPage() {
 
       if (updateErr) throw updateErr;
 
-      setContract((prev: any) => ({
-        ...prev,
+      setContract({
+        ...contract,
         status: 'Pendiente Anticipo',
         signature_url: publicUrl.publicUrl,
         signed_at: new Date().toISOString(),
-      }));
+      });
 
       setSignedSuccess(true);
-    } catch (err: any) {
-      alert(`Error al guardar la firma: ${err.message || err}`);
+    } catch (err: unknown) {
+      alert(`Error al guardar la firma: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSubmitting(false);
     }
@@ -164,7 +193,7 @@ export default function PublicContractPage() {
           </p>
 
           <p className="text-center font-bold tracking-widest py-2 border-y border-zinc-200 uppercase text-xs">
-            "HAN CONVENIDO Y PACTADO DE BUENA FE LO SIGUIENTE"
+            &quot;HAN CONVENIDO Y PACTADO DE BUENA FE LO SIGUIENTE&quot;
           </p>
 
           <div className="space-y-4">
@@ -180,11 +209,11 @@ export default function PublicContractPage() {
             </p>
 
             <p>
-              <strong>TERCERO: CONDICIONES FINANCIERAS.</strong> El precio total acordado por los servicios profesionales descritos asciende a la suma de <strong>RD$ {parseFloat(contract.total_amount).toFixed(2)} PESOS DOMINICANOS</strong>, distribuidos de la siguiente forma:
+              <strong>TERCERO: CONDICIONES FINANCIERAS.</strong> El precio total acordado por los servicios profesionales descritos asciende a la suma de <strong>RD$ {Number.parseFloat(String(contract.total_amount)).toFixed(2)} PESOS DOMINICANOS</strong>, distribuidos de la siguiente forma:
             </p>
             <ul className="list-disc pl-6 space-y-1 text-xs font-sans">
-              <li><strong>Anticipo de inicio ({contract.advance_percent}%):</strong> RD$ {parseFloat(contract.advance_amount).toFixed(2)} a ser saldado a la firma de este contrato.</li>
-              <li><strong>Saldo restante ({100 - contract.advance_percent}%):</strong> RD$ {parseFloat(contract.remaining_amount).toFixed(2)} a ser saldado previa entrega final de los archivos editables o despliegue.</li>
+              <li><strong>Anticipo de inicio ({contract.advance_percent}%):</strong> RD$ {Number.parseFloat(String(contract.advance_amount)).toFixed(2)} a ser saldado a la firma de este contrato.</li>
+              <li><strong>Saldo restante ({100 - contract.advance_percent}%):</strong> RD$ {Number.parseFloat(String(contract.remaining_amount)).toFixed(2)} a ser saldado previa entrega final de los archivos editables o despliegue.</li>
             </ul>
 
             <p>
@@ -208,7 +237,15 @@ export default function PublicContractPage() {
               <div className="text-center space-y-3">
                 {contract.signature_url && (
                   <div className="inline-block p-2 border-b-2 border-black mb-2">
-                    <img src={contract.signature_url} alt="Firma Registrada" className="h-16 object-contain mx-auto" />
+                    <Image
+                      src={contract.signature_url}
+                      alt="Firma Registrada"
+                      width={300}
+                      height={150}
+                      unoptimized
+                      loading="eager"
+                      className="h-16 object-contain mx-auto"
+                    />
                   </div>
                 )}
                 <p className="text-xs font-bold text-black uppercase">{contract.client_name}</p>

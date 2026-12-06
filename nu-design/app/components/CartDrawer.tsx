@@ -73,8 +73,6 @@ export default function CartDrawer({
   const t = translations[lang];
 
   const totalDOP = cart.reduce((sum, item) => sum + item.price, 0);
-  // Conversión estimada a USD para PayPal
-  const totalUSD = (totalDOP / 60).toFixed(2);
 
   // Checkout vía WhatsApp
   const handleWhatsappCheckout = () => {
@@ -217,27 +215,69 @@ export default function CartDrawer({
                       <div className="z-0">
                         <PayPalButtons
                           style={{ layout: 'vertical', color: 'gold', shape: 'rect', label: 'pay' }}
-                          createOrder={(data, actions) => {
-                            return actions.order.create({
-                              intent: 'CAPTURE',
-                              purchase_units: [
-                                {
-                                  amount: {
-                                    currency_code: 'USD',
-                                    value: totalUSD,
-                                  },
-                                  description: `Nu-Design Store - ${cart.length} item(s)`,
-                                },
-                              ],
+                          createOrder={async () => {
+                            const response = await fetch('/api/paypal/create-order', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ itemIds: cart.map((item) => item.id) }),
                             });
-                          }}
-                          onApprove={async (data, actions) => {
-                            if (actions.order) {
-                              const details = await actions.order.capture();
-                              const firstItem = cart[0];
-                              // Redirección a la página de éxito tras confirmar el cobro real
-                              window.location.href = `/tienda/success?item_id=${firstItem.id}&order_id=${details.id}`;
+                            const result: unknown = await response.json();
+
+                            if (
+                              !response.ok ||
+                              typeof result !== 'object' ||
+                              result === null ||
+                              !('orderID' in result) ||
+                              typeof result.orderID !== 'string'
+                            ) {
+                              const message =
+                                typeof result === 'object' &&
+                                result !== null &&
+                                'error' in result &&
+                                typeof result.error === 'string'
+                                  ? result.error
+                                  : 'No se pudo iniciar el pago con PayPal.';
+                              throw new Error(message);
                             }
+
+                            return result.orderID;
+                          }}
+                          onApprove={async (data) => {
+                            if (!data.orderID) {
+                              throw new Error('PayPal no devolvió el identificador del pedido.');
+                            }
+
+                            const response = await fetch('/api/save-order', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ paypalOrderId: data.orderID }),
+                            });
+                            const result: unknown = await response.json();
+
+                            if (
+                              !response.ok ||
+                              typeof result !== 'object' ||
+                              result === null ||
+                              !('success' in result) ||
+                              result.success !== true
+                            ) {
+                              const message =
+                                typeof result === 'object' &&
+                                result !== null &&
+                                'error' in result &&
+                                typeof result.error === 'string'
+                                  ? result.error
+                                  : 'No se pudo verificar el pago con PayPal.';
+                              throw new Error(message);
+                            }
+
+                            window.location.assign(
+                              `/tienda/success?order_id=${encodeURIComponent(data.orderID)}`
+                            );
+                          }}
+                          onError={(error) => {
+                            console.error('PayPal checkout failed:', error);
+                            alert('No se pudo completar el pago con PayPal. Inténtalo nuevamente.');
                           }}
                         />
                       </div>
